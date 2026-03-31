@@ -1,0 +1,18 @@
+schedules:
+  # Daily critical date scan — 7 AM every morning
+  - id: daily-critical-date-check
+    cron: "0 7 * * *"
+    workflow_ref: daily-critical-date-check
+    enabled: true
+
+  # Monthly portfolio report — 1st of each month at 8 AM
+  - id: monthly-portfolio-report
+    cron: "0 8 1 * *"
+    workflow_ref: monthly-portfolio-report
+    enabled: true
+
+  # Quarterly compliance review — 1st of Jan, Apr, Jul, Oct at 9 AM
+  - id: quarterly-compliance-review
+    cron: "0 9 1 1,4,7,10 *"
+    workflow_ref: quarterly-compliance-review
+    enabled: true

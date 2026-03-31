@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Lease",
+  "description": "Structured commercial lease data schema",
+  "type": "object",
+  "required": [
+    "lease_id", "tenant_name", "property_address", "suite_number",
+    "commencement_date", "expiration_date", "rentable_sqft",
+    "base_rent_monthly", "base_rent_annual", "expense_structure",
+    "escalation_type", "renewal_notice_months", "renewal_notice_deadline"
+  ],
+  "properties": {
+    "lease_id": { "type": "string", "pattern": "^LSE-[0-9]{4}-[0-9]{3}$" },
+    "tenant_name": { "type": "string" },
+    "property_address": { "type": "string" },
+    "suite_number": { "type": "string" },
+    "property_id": { "type": "string" },
+    "commencement_date": { "type": "string", "format": "date" },
+    "rent_commencement_date": { "type": "string", "format": "date" },
+    "expiration_date": { "type": "string", "format": "date" },
+    "rentable_sqft": { "type": "number", "minimum": 0 },
+    "usable_sqft": { "type": "number", "minimum": 0 },
+    "base_rent_monthly": { "type": "number", "minimum": 0 },
+    "base_rent_annual": { "type": "number", "minimum": 0 },
+    "rent_per_sqft": { "type": "number", "minimum": 0 },
+    "security_deposit": { "type": "number", "minimum": 0 },
+    "expense_structure": {
+      "type": "string",
+      "enum": ["gross", "modified_gross", "nnn", "full_service"]
+    },
+    "base_year": { "type": ["integer", "null"] },
+    "escalation_type": {
+      "type": "string",
+      "enum": ["fixed", "cpi", "market"]
+    },
+    "escalation_rate": { "type": "number", "minimum": 0, "maximum": 0.20 },
+    "escalation_dates": {
+      "type": "array",
+      "items": { "type": "string", "format": "date" }
+    },
+    "cpi_assumption": { "type": "number" },
+    "cpi_cap": { "type": "number" },
+    "cpi_floor": { "type": "number" },
+    "discount_rate": { "type": "number" },
+    "remaining_term_years": { "type": "number" },
+    "renewal_notice_months": { "type": "integer", "minimum": 1 },
+    "renewal_notice_deadline": { "type": "string", "format": "date" },
+    "termination_notice_months": { "type": "integer" },
+    "renewal_options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["option_number", "term_years", "notice_deadline", "rent_determination"],
+        "properties": {
+          "option_number": { "type": "integer" },
+          "term_years": { "type": "integer" },
+          "notice_deadline": { "type": "string", "format": "date" },
+          "rent_determination": {
+            "type": "string",
+            "enum": ["fair_market_value", "fixed_increase", "cpi_adjusted"]
+          },
+          "fmv_floor_percent": { "type": "number" },
+          "fmv_cap_percent": { "type": "number" },
+          "fixed_increase_percent": { "type": "number" }
+        }
+      }
+    },
+    "parking_spaces": { "type": "integer" },
+    "permitted_use": { "type": "string" },
+    "exclusivity_clause": { "type": ["string", "null"] },
+    "co_tenancy_requirement": { "type": ["string", "null"] },
+    "early_termination_option": { "type": "boolean" },
+    "early_termination_date": { "type": "string", "format": "date" },
+    "early_termination_penalty": { "type": "number" },
+    "tenant_improvement_allowance": { "type": "number" },
+    "coi_expiration_date": { "type": "string", "format": "date" },
+    "last_estoppel_date": { "type": "string", "format": "date" },
+    "snda_status": {
+      "type": "string",
+      "enum": ["executed", "pending", "not_required", "outstanding"]
+    },
+    "unusual_clauses": { "type": "array", "items": { "type": "string" } },
+    "missing_fields": { "type": "array", "items": { "type": "string" } },
+    "parse_version": { "type": "integer" },
+    "notes": { "type": "string" }
+  }
+}

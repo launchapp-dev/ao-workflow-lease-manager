@@ -1,0 +1,483 @@
+phases:
+
+  # ── CRITICAL DATE MONITORING ─────────────────────────────────────────────
+
+  scan-critical-dates:
+    mode: agent
+    agent: date-tracker
+    directive: |
+      Scan all lease files in data/leases/ and compute days-to-deadline for every critical date.
+      Critical dates to track: lease expiration, renewal notice deadline (expiration minus notice period),
+      rent escalation dates, option exercise windows, security deposit return deadlines.
+
+      For each critical date:
+      1. Read all JSON files in data/leases/
+      2. Calculate days_remaining = critical_date - today (use python3 -c for date math if needed)
+      3. Classify urgency:
+         - IMMEDIATE: 0-30 days → requires same-day action
+         - 30-DAY: 31-60 days → requires action this week
+         - 60-DAY: 61-90 days → schedule action next 2 weeks
+         - 90-DAY: 91-180 days → add to planning queue
+      4. Sort by urgency tier, then by annual_rent descending
+      5. Write output to output/reports/critical-dates-YYYY-MM-DD.json
+      6. Store alert history in memory MCP (key: "alerts:YYYY-MM-DD") to avoid duplicate sends
+
+      Also check for any missed notice deadlines (renewal_notice_deadline < today without a recorded action).
+      If any missed deadlines found, write a MISSED-DEADLINE alert file and flag it in the output.
+
+      Output contract (write to output/reports/critical-dates-YYYY-MM-DD.json):
+      {
+        "scan_date": "YYYY-MM-DD",
+        "portfolio_summary": { "total_leases": N, "immediate_count": N, "missed_deadlines": N },
+        "immediate_alerts": [...],
+        "30_day_alerts": [...],
+        "60_day_alerts": [...],
+        "90_day_alerts": [...],
+        "missed_deadlines": [...]
+      }
+    capabilities:
+      mutates_state: true
+      writes_files: true
+
+  route-alerts:
+    mode: agent
+    agent: date-tracker
+    directive: |
+      Read the most recent critical-dates report from output/reports/.
+      Make a routing decision based on alert contents:
+
+      - If missed_deadlines array is non-empty → verdict: "immediate"
+      - If immediate_alerts array is non-empty → verdict: "immediate"
+      - If 30_day_alerts array is non-empty → verdict: "routine"
+      - If only 60-day and 90-day alerts → verdict: "monitor"
+
+      Respond with a decision contract JSON:
+      {
+        "verdict": "immediate" | "routine" | "monitor",
+        "reasoning": "summary of what triggered this routing",
+        "alert_counts": { "immediate": N, "30_day": N, "missed": N }
+      }
+    capabilities:
+      mutates_state: false
+      writes_files: false
+    decision_contract:
+      required_fields: [verdict, reasoning]
+
+  # ── FINANCIAL ANALYSIS ───────────────────────────────────────────────────
+
+  compute-rent-escalations:
+    mode: command
+    command:
+      program: python3
+      args:
+        - "-c"
+        - |
+          import json, os, math
+          from datetime import date, datetime
+
+          leases_dir = "data/leases"
+          output_dir = "output/reports"
+          os.makedirs(output_dir, exist_ok=True)
+          today = date.today()
+
+          results = []
+          for fname in os.listdir(leases_dir):
+              if not fname.endswith(".json"):
+                  continue
+              with open(os.path.join(leases_dir, fname)) as f:
+                  lease = json.load(f)
+
+              tenant = lease.get("tenant_name", "Unknown")
+              base_rent = lease.get("base_rent_annual", 0)
+              escalation_type = lease.get("escalation_type", "fixed")
+              escalation_rate = lease.get("escalation_rate", 0.03)
+              term_years = lease.get("remaining_term_years", 5)
+              discount_rate = lease.get("discount_rate", 0.07)
+              cpi_assumption = lease.get("cpi_assumption", 0.04)
+
+              # Build rent schedule
+              schedule = []
+              current_rent = base_rent
+              npv = 0.0
+              for yr in range(1, int(term_years) + 1):
+                  if escalation_type == "fixed":
+                      current_rent *= (1 + escalation_rate)
+                  elif escalation_type == "cpi":
+                      capped = min(escalation_rate, cpi_assumption)
+                      current_rent *= (1 + max(0.0, capped))
+                  elif escalation_type == "market":
+                      current_rent *= (1 + escalation_rate)  # use market growth assumption
+                  npv += current_rent / math.pow(1 + discount_rate, yr)
+                  schedule.append({"year": yr, "annual_rent": round(current_rent, 2)})
+
+              results.append({
+                  "tenant": tenant,
+                  "lease_file": fname,
+                  "current_annual_rent": base_rent,
+                  "escalation_type": escalation_type,
+                  "escalation_rate": escalation_rate,
+                  "term_years": term_years,
+                  "npv": round(npv, 2),
+                  "rent_schedule": schedule
+              })
+
+          output = {
+              "computed_date": today.isoformat(),
+              "leases_analyzed": len(results),
+              "portfolio_npv": round(sum(r["npv"] for r in results), 2),
+              "escalation_schedules": results
+          }
+          outfile = os.path.join(output_dir, f"rent-escalations-{today.isoformat()}.json")
+          with open(outfile, "w") as f:
+              json.dump(output, f, indent=2)
+          print(f"Wrote {outfile} — {len(results)} leases, portfolio NPV ${output['portfolio_npv']:,.0f}")
+      cwd_mode: project_root
+      timeout_secs: 60
+
+  # ── LEASE PARSING ────────────────────────────────────────────────────────
+
+  parse-lease-document:
+    mode: agent
+    agent: lease-parser
+    directive: |
+      A new lease document has been placed in data/leases/incoming/.
+      Find the newest file in data/leases/incoming/ and parse it into structured JSON.
+
+      Steps:
+      1. List files in data/leases/incoming/ and identify the newest one
+      2. Read the lease document (may be .txt, .md, or structured text)
+      3. Extract all fields defined in the lease data schema:
+         - Identifiers: tenant_name, property_address, suite_number, lease_id
+         - Dates: commencement_date, expiration_date, rent_commencement_date
+         - Notice periods: renewal_notice_months, termination_notice_months
+         - Financial: base_rent_monthly, base_rent_annual, rent_per_sqft, security_deposit
+         - Escalation: escalation_type (fixed/cpi/market), escalation_rate, cpi_cap, cpi_floor
+         - Options: renewal_options (array with term, notice_deadline, rent_determination)
+         - Expenses: expense_structure (gross/modified_gross/nnn/full_service), base_year
+         - Space: rentable_sqft, usable_sqft, parking_spaces
+         - Special: permitted_use, exclusivity_clause, co_tenancy_requirement
+         - Risk flags: unusual_clauses (array of strings)
+         - Metadata: discount_rate (default 0.07), remaining_term_years (calculated)
+      4. Compute renewal_notice_deadline from expiration_date minus renewal_notice_months
+      5. Write structured JSON to data/leases/<lease_id>.json
+      6. Move original document to data/leases/processed/<filename>
+      7. Store tenant summary in memory MCP (key: "lease:<lease_id>")
+
+      If any required fields are missing from the source document, flag them in "missing_fields" array.
+      If unusual clauses exist, create a separate file data/leases/flags/<lease_id>-flags.md.
+    capabilities:
+      mutates_state: true
+      writes_files: true
+    retry_policy:
+      max_attempts: 2
+      on_failure: continue
+
+  review-lease-parse:
+    mode: agent
+    agent: lease-parser
+    directive: |
+      Review the most recently parsed lease in data/leases/ (newest JSON file excluding those in subdirs).
+      Verify data quality and completeness.
+
+      Check each required field:
+      - All date fields are valid ISO format (YYYY-MM-DD)
+      - base_rent_annual = base_rent_monthly * 12 (within $1 tolerance)
+      - renewal_notice_deadline is correctly calculated
+      - remaining_term_years is reasonable (0.1 to 30)
+      - escalation_rate is plausible (0.01 to 0.15 for fixed; 0.0 to 0.08 for cpi)
+      - No missing_fields in critical path (tenant_name, expiration_date, base_rent_annual)
+
+      Respond with decision contract:
+      {
+        "verdict": "approved" | "rework",
+        "reasoning": "what passed or what needs correction",
+        "data_quality_score": 0-100,
+        "issues": ["list of specific issues if rework"]
+      }
+    capabilities:
+      mutates_state: false
+      writes_files: false
+    decision_contract:
+      required_fields: [verdict, reasoning, data_quality_score]
+
+  fix-lease-parse:
+    mode: agent
+    agent: lease-parser
+    directive: |
+      The lease parse review found issues. Read the review verdict from the previous phase output.
+      Re-read the original parsed JSON in data/leases/ and correct the identified issues.
+      Then re-run the validation checks to confirm all issues are resolved.
+      Write the corrected JSON back to the same file, incrementing a "parse_version" field.
+    capabilities:
+      mutates_state: true
+      writes_files: true
+
+  # ── RENEWAL PIPELINE ─────────────────────────────────────────────────────
+
+  analyze-renewal-economics:
+    mode: agent
+    agent: escalation-calculator
+    directive: |
+      Read the latest escalation schedules from output/reports/rent-escalations-*.json (newest file).
+      Also read the critical date alerts from output/reports/critical-dates-*.json (newest file).
+
+      For each lease in the IMMEDIATE or 30-DAY renewal window:
+      1. Compute current effective rent (in-place rent per SF)
+      2. Estimate market rent using memory MCP comparable baselines (key: "market_comps:<property_id>")
+      3. Calculate mark-to-market gap: (market_rent - in_place_rent) / in_place_rent
+      4. Model three renewal scenarios:
+         Scenario A: Renew at market with standard 3% annual escalation, 5-year term
+         Scenario B: Renew at 5% above current with CPI escalation, 3-year term + options
+         Scenario C: Month-to-month at 115% of current rent (holdover premium)
+      5. For each scenario compute: total undiscounted rent, NPV at 7% discount rate,
+         leasing cost (TI + commissions), net effective rent per SF
+      6. Also model vacancy scenario: 9 months vacancy + re-leasing costs vs. any renewal option
+
+      Write analysis to output/reports/renewal-economics-<tenant>-<date>.json for each lease.
+      Summarize across all leases in output/reports/renewal-economics-portfolio-<date>.json.
+    capabilities:
+      mutates_state: true
+      writes_files: true
+
+  draft-renewal-proposal:
+    mode: agent
+    agent: negotiation-briefer
+    directive: |
+      Read the renewal economics analysis from output/reports/renewal-economics-portfolio-*.json.
+      Also read critical date alerts to know the urgency level for each tenant.
+
+      For each tenant requiring action:
+      1. Review their renewal economics scenarios
+      2. Assess their strategic importance (anchor tenant? credit quality? co-tenancy impact?)
+      3. Determine recommended action:
+         - RENEW: tenant is valuable, market is flat or below, good economics
+         - RENEGOTIATE: tenant wants to stay but terms need improvement; push for higher rent or shorter term
+         - TERMINATE: below-market tenant with strong replacement demand; non-renew and re-lease
+         - HOLDOVER: insufficient time for full negotiation; execute month-to-month while marketing
+
+      For each tenant with RENEW or RENEGOTIATE recommendation:
+      - Write a formal renewal proposal letter to output/reports/proposals/<tenant>-proposal-<date>.md
+      - Include: 3 term options with different rent/term/concession structures
+      - Include: clear deadline for tenant response
+      - Include: landlord's internal walk-away points (annotated as CONFIDENTIAL)
+
+      Create GitHub issues for each active negotiation with labels ["lease", "renewal", priority-label].
+      Write a portfolio negotiation summary to output/reports/negotiation-summary-<date>.md.
+    capabilities:
+      mutates_state: true
+      writes_files: true
+
+  review-proposals:
+    mode: manual
+    directive: |
+      Review the renewal proposals and negotiation strategy in output/reports/proposals/.
+      Also review the negotiation summary in output/reports/negotiation-summary-*.md.
+
+      Approve if:
+      - All proposals are complete and professionally written
+      - Financial analysis in each proposal matches the economics report
+      - Negotiating strategy is sound and risk-adjusted
+      - GitHub issues have been created for each negotiation
+
+      Request rework if proposals are missing, incomplete, or the strategy seems off.
+
+      Verdict options: "approved" | "rework"
+    decision_contract:
+      required_fields: [verdict]
+
+  # ── PORTFOLIO REPORTING ──────────────────────────────────────────────────
+
+  generate-rent-roll:
+    mode: command
+    command:
+      program: python3
+      args:
+        - "-c"
+        - |
+          import json, os
+          from datetime import date
+
+          leases_dir = "data/leases"
+          output_dir = "output/reports"
+          today = date.today()
+
+          rows = []
+          for fname in sorted(os.listdir(leases_dir)):
+              if not fname.endswith(".json"):
+                  continue
+              with open(os.path.join(leases_dir, fname)) as f:
+                  lease = json.load(f)
+              exp = lease.get("expiration_date", "N/A")
+              days_rem = "N/A"
+              if exp != "N/A":
+                  try:
+                      exp_dt = date.fromisoformat(exp)
+                      days_rem = (exp_dt - today).days
+                  except:
+                      pass
+              rows.append({
+                  "tenant": lease.get("tenant_name", ""),
+                  "suite": lease.get("suite_number", ""),
+                  "sqft": lease.get("rentable_sqft", 0),
+                  "annual_rent": lease.get("base_rent_annual", 0),
+                  "rent_per_sqft": round(lease.get("base_rent_annual", 0) / max(lease.get("rentable_sqft", 1), 1), 2),
+                  "expiration": exp,
+                  "days_remaining": days_rem,
+                  "expense_structure": lease.get("expense_structure", ""),
+                  "renewal_options_remaining": len(lease.get("renewal_options", []))
+              })
+
+          rows.sort(key=lambda r: r["expiration"])
+          total_sqft = sum(r["sqft"] for r in rows)
+          total_rent = sum(r["annual_rent"] for r in rows)
+          rent_roll = {
+              "as_of_date": today.isoformat(),
+              "portfolio_totals": {
+                  "leases": len(rows),
+                  "total_sqft": total_sqft,
+                  "total_annual_rent": total_rent,
+                  "average_rent_per_sqft": round(total_rent / max(total_sqft, 1), 2)
+              },
+              "leases": rows
+          }
+          outfile = os.path.join(output_dir, f"rent-roll-{today.isoformat()}.json")
+          with open(outfile, "w") as f:
+              json.dump(rent_roll, f, indent=2)
+          print(f"Rent roll written: {len(rows)} leases, ${total_rent:,.0f} annual revenue")
+      cwd_mode: project_root
+      timeout_secs: 30
+
+  generate-portfolio-report:
+    mode: agent
+    agent: portfolio-reporter
+    directive: |
+      Generate a comprehensive monthly portfolio report. Read the following data sources:
+      1. Most recent rent roll from output/reports/rent-roll-*.json
+      2. Most recent critical date alerts from output/reports/critical-dates-*.json
+      3. Most recent renewal economics from output/reports/renewal-economics-portfolio-*.json
+      4. Historical metrics from memory MCP (key: "portfolio:history")
+
+      Produce the following report sections in output/reports/portfolio-report-<YYYY-MM>.md:
+
+      ## Executive Summary
+      - Portfolio occupancy rate and change vs. prior month
+      - Total annual revenue and change vs. prior month
+      - Weighted average lease term (WALT) in years
+      - Number of leases expiring next 12 months with revenue at risk
+
+      ## Lease Expiration Schedule
+      - Month-by-month table: expirations, SF at risk, revenue at risk
+      - Highlight any months with >20% of portfolio revenue expiring
+
+      ## Renewal Pipeline
+      - Leases in active negotiation with status and expected outcome
+      - Probability-weighted retention forecast
+
+      ## Critical Date Alerts
+      - Summary of immediate and 30-day action items
+
+      ## Financial Performance
+      - Rent per SF by tenant tier
+      - Escalation schedule summary for next 3 years
+      - Portfolio NPV
+
+      ## Compliance Checklist
+      - COI renewals due in next 60 days
+      - Estoppel certificates outstanding
+      - SNDA agreements needed
+
+      Store updated portfolio metrics in memory MCP (key: "portfolio:history") for next month's comparison.
+      Write report to output/reports/portfolio-report-<YYYY-MM>.md.
+    capabilities:
+      mutates_state: true
+      writes_files: true
+
+  # ── COMPLIANCE & CALENDAR ────────────────────────────────────────────────
+
+  calendar-rent-escalations:
+    mode: command
+    command:
+      program: python3
+      args:
+        - "-c"
+        - |
+          import json, os
+          from datetime import date, timedelta
+
+          leases_dir = "data/leases"
+          output_dir = "output/reports"
+          today = date.today()
+
+          events = []
+          for fname in os.listdir(leases_dir):
+              if not fname.endswith(".json"):
+                  continue
+              with open(os.path.join(leases_dir, fname)) as f:
+                  lease = json.load(f)
+
+              tenant = lease.get("tenant_name", "Unknown")
+              escalation_dates = lease.get("escalation_dates", [])
+              for esc_date_str in escalation_dates:
+                  try:
+                      esc_dt = date.fromisoformat(esc_date_str)
+                      rate = lease.get("escalation_rate", 0.03)
+                      current = lease.get("base_rent_annual", 0)
+                      new_rent = round(current * (1 + rate), 2)
+                      increase = round(new_rent - current, 2)
+                      events.append({
+                          "date": esc_date_str,
+                          "days_until": (esc_dt - today).days,
+                          "tenant": tenant,
+                          "suite": lease.get("suite_number", ""),
+                          "current_annual_rent": current,
+                          "new_annual_rent": new_rent,
+                          "increase": increase,
+                          "type": lease.get("escalation_type", "fixed"),
+                          "billing_action_required": (esc_dt - today).days <= 45
+                      })
+                  except:
+                      pass
+
+          events.sort(key=lambda e: e["date"])
+          upcoming_90 = [e for e in events if 0 <= e["days_until"] <= 90]
+          calendar = {
+              "generated_date": today.isoformat(),
+              "upcoming_90_days": upcoming_90,
+              "full_calendar": events
+          }
+          outfile = os.path.join(output_dir, f"escalation-calendar-{today.isoformat()}.json")
+          with open(outfile, "w") as f:
+              json.dump(calendar, f, indent=2)
+          action_count = sum(1 for e in upcoming_90 if e["billing_action_required"])
+          print(f"Escalation calendar: {len(events)} total events, {len(upcoming_90)} in 90 days, {action_count} billing actions required")
+      cwd_mode: project_root
+      timeout_secs: 30
+
+  compliance-report:
+    mode: agent
+    agent: portfolio-reporter
+    directive: |
+      Generate a quarterly compliance report for the portfolio. Read all lease files in data/leases/.
+
+      For each lease, check and report:
+      1. Certificate of Insurance (COI):
+         - Required coverage types: General Liability, Property, Workers Comp
+         - Check coi_expiration_date field; flag if within 60 days or missing
+      2. Estoppel Certificates:
+         - Required annually or upon lender/sale request
+         - Check last_estoppel_date; flag if >12 months old
+      3. SNDA Agreements:
+         - Required for financed properties
+         - Check snda_status field
+      4. Lease Guaranties:
+         - Check guaranty_expiration if applicable
+      5. Audit Rights:
+         - Check if expense audit rights have been exercised (NNN leases only)
+
+      Write compliance report to output/reports/compliance-report-<YYYY-QN>.md with:
+      - Executive summary with overall compliance score (0-100)
+      - Red/Yellow/Green status for each compliance item
+      - Action items table with tenant, issue, deadline, responsible party
+    capabilities:
+      mutates_state: true
+      writes_files: true

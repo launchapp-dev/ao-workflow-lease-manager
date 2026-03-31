@@ -1,0 +1,70 @@
+default_workflow_ref: daily-critical-date-check
+
+workflows:
+
+  # ── PRIMARY: Daily critical date monitoring ───────────────────────────────
+  - id: daily-critical-date-check
+    name: "Daily Critical Date Check"
+    description: |
+      Scans the entire lease portfolio for upcoming deadlines and critical dates.
+      Routes to immediate escalation for urgent items or routine batch processing
+      for upcoming renewals. Runs automatically every morning at 7 AM.
+    phases:
+      - scan-critical-dates
+      - compute-rent-escalations
+      - calendar-rent-escalations
+      - route-alerts:
+          on_verdict:
+            immediate:
+              target: analyze-renewal-economics
+            routine:
+              target: analyze-renewal-economics
+            monitor:
+              target: generate-rent-roll
+      - analyze-renewal-economics
+      - draft-renewal-proposal
+      - review-proposals:
+          on_verdict:
+            rework:
+              target: draft-renewal-proposal
+          max_rework_attempts: 2
+      - generate-rent-roll
+
+  # ── LEASE INTAKE: Parse and validate new lease documents ─────────────────
+  - id: lease-intake
+    name: "Lease Document Intake"
+    description: |
+      Parses a newly uploaded lease document into structured JSON data.
+      Validates extracted data quality with automatic rework loop if issues found.
+      Run manually when a new lease is signed or needs to be loaded into the system.
+    phases:
+      - parse-lease-document
+      - review-lease-parse:
+          on_verdict:
+            rework:
+              target: fix-lease-parse
+          max_rework_attempts: 3
+      - fix-lease-parse
+      - scan-critical-dates
+
+  # ── MONTHLY: Full portfolio rent roll and reporting ───────────────────────
+  - id: monthly-portfolio-report
+    name: "Monthly Portfolio Report"
+    description: |
+      Generates comprehensive monthly rent roll, expiration schedule, renewal pipeline,
+      and executive dashboard for portfolio ownership. Runs on the 1st of each month.
+    phases:
+      - compute-rent-escalations
+      - generate-rent-roll
+      - generate-portfolio-report
+
+  # ── QUARTERLY: Compliance and audit reporting ─────────────────────────────
+  - id: quarterly-compliance-review
+    name: "Quarterly Compliance Review"
+    description: |
+      Runs full compliance check across all leases: COI status, estoppel certificates,
+      SNDA agreements, guaranty expirations. Produces compliance scorecard for ownership.
+      Runs on the 1st of each quarter.
+    phases:
+      - generate-rent-roll
+      - compliance-report

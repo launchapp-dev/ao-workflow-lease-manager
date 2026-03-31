@@ -1,0 +1,64 @@
+COMMERCIAL LEASE ABSTRACT
+========================
+
+TENANT INFORMATION
+Tenant Name: NextGen Biotech Inc.
+Property Address: 123 Market Street, San Francisco, CA 94105
+Suite Number: Suite 1500
+Lease ID: LSE-2025-004
+
+LEASE TERM
+Commencement Date: March 1, 2025
+Rent Commencement Date: April 1, 2025 (1 month free rent)
+Expiration Date: February 28, 2032
+Term: 7 Years
+
+FINANCIAL TERMS
+Base Rent: $56,000 per month / $672,000 per year
+Rentable Square Footage: 9,800 SF
+Rent Per SF: $68.57/SF/Year
+Security Deposit: $168,000 (3 months)
+
+RENT ESCALATIONS
+Type: Fixed annual increases
+Annual Escalation Rate: 3.0%
+Escalation Dates: March 1, 2026 through March 1, 2031
+
+EXPENSE STRUCTURE
+Type: Full Service (Gross)
+Base Year: 2025
+
+RENEWAL OPTIONS
+Option 1: One (1) five-year renewal option
+  Notice Deadline: August 31, 2031 (6 months prior to expiration)
+  Rent Determination: Fair Market Value
+  FMV Floor: 95% of in-place rent
+  FMV Cap: 115% of in-place rent
+
+NOTICE PERIODS
+Renewal Notice: 6 months prior to expiration
+Termination Notice: 12 months
+
+PARKING
+Parking Spaces: 12 unreserved spaces in building garage
+
+PERMITTED USE
+General office use for life sciences research and administration.
+No laboratory or wet lab use permitted without landlord written consent.
+
+TENANT IMPROVEMENT ALLOWANCE
+$294,000 ($30/SF) landlord-funded TI allowance
+
+SPECIAL CLAUSES
+- Right of first refusal on adjacent Suite 1600 (4,200 SF) if tenant vacates
+- Building generator backup power included for server room
+- After-hours HVAC at standard building rate
+
+INSURANCE
+Certificate of Insurance required annually, expiration February 28, 2026
+
+SNDA
+Subordination, Non-Disturbance, and Attornment Agreement: Required, pending execution
+
+GUARANTY
+Corporate guaranty by NextGen Biotech Parent Holdings LLC through first 3 years
